@@ -545,7 +545,7 @@ export async function getGitHubAndroidSigningStatus(options: {
 
   return {
     configured:
-      hasKeystore && hasKeystorePassword && hasKeyAlias && hasKeyPassword,
+      hasKeystore && hasKeystorePassword && hasKeyAlias,
     hasKeystore,
     hasKeystorePassword,
     hasKeyAlias,

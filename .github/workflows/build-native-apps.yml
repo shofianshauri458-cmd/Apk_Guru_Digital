@@ -13,9 +13,9 @@ on:
           - user
           - dev
       allow_temporary_keystore:
-        description: 'Izinkan keystore sementara hanya untuk uji coba (tidak disarankan untuk distribusi)'
+        description: 'Izinkan keystore sementara jika keystore permanen belum disetel di Secrets (default: true agar APK tetap bisa dibangun & diinstal)'
         required: false
-        default: 'false'
+        default: 'true'
         type: string
   push:
     branches:
@@ -42,15 +42,15 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ALLOW_TEMP: ${{ github.event.inputs.allow_temporary_keystore || 'false' }}
+          ALLOW_TEMP: ${{ github.event.inputs.allow_temporary_keystore || 'true' }}
         run: |
           set -euo pipefail
           if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ]; then
-            if [ "$ALLOW_TEMP" != "true" ]; then
+            if [ "$ALLOW_TEMP" = "false" ]; then
               echo "::error::Keystore permanen belum dikonfigurasi di GitHub Actions Secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS). Buka Pengaturan > Integrasi GitHub di aplikasi GURU ADMIN PRO lalu klik 'Buat & Simpan Keystore Permanen' sebelum menjalankan build distribusi."
               exit 1
             fi
-            echo "::warning::Menggunakan keystore sementara (hanya untuk uji coba; tidak bisa didistribusikan via Android Developer Console)."
+            echo "::warning::Keystore permanen belum disetel di GitHub Secrets. Build dilanjutkan menggunakan keystore PKCS12 sementara agar file .APK tetap dapat dibangun dan diinstal. Untuk pembaruan tanpa uninstall dan Google Play Console, aktifkan Keystore Permanen di Pengaturan > Integrasi GitHub."
           else
             echo "Keystore permanen terdeteksi dan siap digunakan."
           fi
@@ -118,7 +118,8 @@ jobs:
             if [ ! -d "$SDK_DIR/platforms/android-${COMPILE_SDK}" ]; then
               yes | "$SDKMANAGER" --install "platforms;android-${COMPILE_SDK}" "platform-tools" > /dev/null 2>&1 || true
             fi
-            if [ ! -d "$SDK_DIR/build-tools" ] || [ -z "$(ls -A "$SDK_DIR/build-tools" 2>/dev/null || true)" ]; then
+            HAS_APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner -type f 2>/dev/null | head -n 1 || true)"
+            if [ -z "$HAS_APKSIGNER" ]; then
               yes | "$SDKMANAGER" --install "build-tools;35.0.0" > /dev/null 2>&1 || true
             fi
           fi
@@ -162,18 +163,44 @@ jobs:
         run: |
           set -euo pipefail
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          BUILD_TOOLS="$(ls -1 "$SDK_DIR/build-tools" 2>/dev/null | sort -V | tail -n 1 || true)"
+          BUILD_TOOLS=""
+          for candidate in $(ls -1 "$SDK_DIR/build-tools" 2>/dev/null | sort -V || true); do
+            if [ -x "$SDK_DIR/build-tools/$candidate/zipalign" ] && [ -x "$SDK_DIR/build-tools/$candidate/apksigner" ]; then
+              BUILD_TOOLS="$candidate"
+            fi
+          done
           if [ -z "$BUILD_TOOLS" ]; then
-            echo "Android build-tools not found in $SDK_DIR/build-tools" >&2
+            echo "Android build-tools (zipalign/apksigner) tidak ditemukan di $SDK_DIR/build-tools" >&2
             exit 1
           fi
 
           KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
           if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+            if [ ! -s "$KEYSTORE_PATH" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 gagal didekode atau kosong." >&2
+              exit 1
+            fi
             KEYSTORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
             KEY_ALIAS="$ANDROID_KEY_ALIAS"
             KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+
+            if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" > /dev/null 2>&1; then
+              AVAILABLE_ALIASES="$(keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASS" 2>/dev/null | awk -F',' '/PrivateKeyEntry/{print $1}' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)"
+              MATCHED_ALIAS="$(printf '%s\n' "$AVAILABLE_ALIASES" | grep -i -x "$KEY_ALIAS" | head -n 1 || true)"
+              if [ -z "$MATCHED_ALIAS" ] && [ "$(printf '%s\n' "$AVAILABLE_ALIASES" | sed '/^$/d' | wc -l)" -eq 1 ]; then
+                MATCHED_ALIAS="$(printf '%s\n' "$AVAILABLE_ALIASES" | sed '/^$/d' | head -n 1)"
+              fi
+              if [ -n "$MATCHED_ALIAS" ]; then
+                echo "::warning::Alias keystore '$KEY_ALIAS' disesuaikan otomatis ke alias dalam keystore: '$MATCHED_ALIAS'."
+                KEY_ALIAS="$MATCHED_ALIAS"
+              else
+                echo "::error::Keystore permanen tidak dapat dibuka atau alias '$KEY_ALIAS' tidak ditemukan. Periksa ulang ANDROID_KEYSTORE_PASSWORD & ANDROID_KEY_ALIAS di Pengaturan > Integrasi GitHub." >&2
+                exit 1
+              fi
+            fi
+
             SIGNING_MODE="Keystore Permanen (Siap Android Developer Console)"
           else
             KEYSTORE_PASS="$(openssl rand -hex 16)"
@@ -189,7 +216,7 @@ jobs:
               -storepass "$KEYSTORE_PASS" \
               -keypass "$KEY_PASS" \
               -dname "CN=GURU ADMIN PRO, OU=SMAN 1 CILAMAYA, O=SMAN 1 CILAMAYA, L=Karawang, S=Jawa Barat, C=ID"
-            SIGNING_MODE="Keystore Sementara (Uji Coba)"
+            SIGNING_MODE="Keystore Sementara (Siap Instal — Disarankan Aktifkan Keystore Permanen)"
           fi
 
           mkdir -p release-apk
@@ -227,7 +254,7 @@ jobs:
           AAB_STATUS="Tidak Dibangun"
           if [ -n "$UNSIGNED_AAB" ]; then
             cp "$UNSIGNED_AAB" "release-apk/GURU-ADMIN-PRO.aab"
-            jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+            jarsigner -digestalg SHA-256 \
               -keystore "$KEYSTORE_PATH" \
               -storepass "$KEYSTORE_PASS" \
               -keypass "$KEY_PASS" \

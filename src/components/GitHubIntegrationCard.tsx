@@ -670,6 +670,8 @@ export const GitHubIntegrationCard: React.FC<GitHubIntegrationCardProps> = ({
           owner: selectedRepo.owner,
           repo: selectedRepo.name,
           ref: selectedRepo.defaultBranch,
+          buildVariant: 'both',
+          allowTemporaryKeystore: true,
         }),
       });
       const data = (await resp.json()) as { ok?: boolean; error?: string };
@@ -682,7 +684,9 @@ export const GitHubIntegrationCard: React.FC<GitHubIntegrationCardProps> = ({
       }
       setStatusMsg({
         tone: 'success',
-        text: 'Build Android (.APK) dipicu di GitHub Actions.',
+        text: signingStatus?.configured
+          ? 'Build Android (.APK) dengan Keystore Permanen berhasil dipicu di GitHub Actions.'
+          : 'Build Android (.APK) dipicu di GitHub Actions (menggunakan keystore sementara agar APK langsung bisa diinstal).',
       });
       setTimeout(() => void fetchWorkflows(selectedRepo), 2000);
     } catch {
@@ -1462,11 +1466,26 @@ export const GitHubIntegrationCard: React.FC<GitHubIntegrationCardProps> = ({
             </div>
 
             {selectedRepo && !signingStatus?.configured && (
-              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>
-                  <strong>Keystore Permanen Belum Aktif:</strong> Siapkan keystore permanen di panel di bawah sebelum menjalankan build agar APK ditandatangani dengan kunci konsisten untuk Android Developer Console.
-                </span>
+              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Keystore Permanen Belum Aktif:</strong> Build tetap berjalan otomatis agar APK langsung bisa diinstal. Aktifkan Keystore Permanen untuk update APK tanpa uninstall dan rilis Google Play Console.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={handleGeneratePermanentKeystore}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {busyAction === 'keygen'
+                      ? 'Menyimpan...'
+                      : 'Buat & Simpan Keystore Permanen'}
+                  </span>
+                </button>
               </div>
             )}
 

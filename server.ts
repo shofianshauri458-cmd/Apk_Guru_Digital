@@ -749,26 +749,51 @@ app.post('/api/github/workflows/dispatch', async (req, res) => {
     res.status(401).json({ error: 'Belum terhubung ke GitHub.' });
     return;
   }
-  const { owner, repo, ref } = (req.body || {}) as {
+  const { owner, repo, ref, buildVariant, allowTemporaryKeystore } = (req.body || {}) as {
     owner?: unknown;
     repo?: unknown;
     ref?: unknown;
+    buildVariant?: unknown;
+    allowTemporaryKeystore?: unknown;
   };
   if (!isSafeSlug(owner) || !isSafeSlug(repo) || !isSafeBranch(ref)) {
     res.status(400).json({ error: 'Parameter repositori atau branch tidak valid.' });
     return;
   }
 
+  const safeVariant =
+    buildVariant === 'user' || buildVariant === 'dev' || buildVariant === 'both'
+      ? buildVariant
+      : 'both';
+  const safeAllowTemp =
+    typeof allowTemporaryKeystore === 'boolean' ? allowTemporaryKeystore : true;
+
   try {
     const dispatchUrl = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/build-native-apps.yml/dispatches`;
-    const ghResp = await fetchGitHubWithRetry(dispatchUrl, {
+    let ghResp = await fetchGitHubWithRetry(dispatchUrl, {
       method: 'POST',
       headers: {
         ...githubHeaders(token),
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ ref }),
+      body: JSON.stringify({
+        ref,
+        inputs: {
+          build_variant: safeVariant,
+          allow_temporary_keystore: safeAllowTemp ? 'true' : 'false',
+        },
+      }),
     });
+    if (ghResp.status === 422) {
+      ghResp = await fetchGitHubWithRetry(dispatchUrl, {
+        method: 'POST',
+        headers: {
+          ...githubHeaders(token),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ref }),
+      });
+    }
     if (!ghResp.ok) {
       const err = await readGitHubError(
         ghResp,
@@ -777,7 +802,7 @@ app.post('/api/github/workflows/dispatch', async (req, res) => {
       res.status(err.status).json({ error: err.message });
       return;
     }
-    res.json({ ok: true });
+    res.json({ ok: true, allowTemporaryKeystore: safeAllowTemp, buildVariant: safeVariant });
   } catch {
     res.status(500).json({ error: 'Gagal memicu GitHub Actions.' });
   }

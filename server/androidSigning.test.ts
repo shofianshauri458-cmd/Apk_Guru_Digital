@@ -175,4 +175,14 @@ test('upsertGitHubActionsSecrets and getGitHubAndroidSigningStatus interact clea
   });
   assert.equal(status.configured, true);
   assert.equal(status.hasAdiRegistration, false);
+
+  stored.delete('ANDROID_KEY_PASSWORD');
+  const statusWithoutSeparateKeyPass = await getGitHubAndroidSigningStatus({
+    token: 'ghp_test',
+    owner: 'sman1cilamaya',
+    repo: 'guru-admin-pro',
+    fetchFn: mockFetch,
+  });
+  assert.equal(statusWithoutSeparateKeyPass.configured, true);
+  assert.equal(statusWithoutSeparateKeyPass.hasKeyPassword, false);
 });
