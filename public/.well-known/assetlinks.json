@@ -1,0 +1,15 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "id.sch.guruadminpro.app",
+      "sha256_cert_fingerprints": [
+        "60:D4:73:96:F3:9E:C0:8F:6C:E8:C6:EE:5B:1B:BB:C4:4E:50:A0:01:A9:92:E8:85:20:49:5E:89:F0:D0:05:A8"
+      ]
+    }
+  }
+]

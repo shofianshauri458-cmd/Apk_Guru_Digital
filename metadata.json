@@ -1,0 +1,8 @@
+{
+  "name": "SiGURU-PRO",
+  "description": "Aplikasi Administrasi Guru SMA Lengkap — Absensi, Penilaian Dinamis, Perangkat Pembelajaran, Pusat Laporan \u0026 Sinkronisasi Data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "appId": "id.sch.guruadminpro.app",
+  "appName": "GURU ADMIN PRO",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

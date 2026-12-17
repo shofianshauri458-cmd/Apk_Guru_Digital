@@ -1,0 +1,301 @@
+name: Build Android APK (User & Developer Variants)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        description: 'Varian APK yang dibangun (both / user / dev)'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - user
+          - dev
+      allow_temporary_keystore:
+        description: 'Izinkan keystore sementara hanya untuk uji coba (tidak disarankan untuk distribusi)'
+        required: false
+        default: 'false'
+        type: string
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - 'backups/**'
+      - '**.md'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Permanent Keystore Configuration
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ALLOW_TEMP: ${{ github.event.inputs.allow_temporary_keystore || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ]; then
+            if [ "$ALLOW_TEMP" != "true" ]; then
+              echo "::error::Keystore permanen belum dikonfigurasi di GitHub Actions Secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS). Buka Pengaturan > Integrasi GitHub di aplikasi GURU ADMIN PRO lalu klik 'Buat & Simpan Keystore Permanen' sebelum menjalankan build distribusi."
+              exit 1
+            fi
+            echo "::warning::Menggunakan keystore sementara (hanya untuk uji coba; tidak bisa didistribusikan via Android Developer Console)."
+          else
+            echo "Keystore permanen terdeteksi dan siap digunakan."
+          fi
+
+      - name: Checkout Repository (SHA-1 & SHA-256 Compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REF_NAME: ${{ github.ref_name || 'main' }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          CLONED=0
+          if git clone --depth=1 --branch "$TARGET_REF_NAME" --single-branch "$REPO_URL" .; then
+            CLONED=1
+          elif git clone --depth=1 "$REPO_URL" .; then
+            CLONED=1
+          fi
+
+          if [ "$CLONED" -eq 1 ]; then
+            git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+            CURRENT_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+            if [ -n "${TARGET_SHA:-}" ] && [ "$CURRENT_SHA" != "$TARGET_SHA" ]; then
+              git fetch --depth=1 "$REPO_URL" "$TARGET_SHA" && git checkout --detach "$TARGET_SHA" || true
+              git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+            fi
+          else
+            echo "::warning::git clone gagal, menggunakan fallback GitHub Tarball API..."
+            curl -fsSL \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${TARGET_SHA:-$TARGET_REF_NAME}" \
+              | tar -xz --strip-components=1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - run: npm install --legacy-peer-deps
+      - run: npm run build:user
+      - run: npm install --no-save --legacy-peer-deps @capacitor/cli@^9.2.0 @capacitor/android@^9.2.0
+      - run: '[ -d android ] || npx cap add android'
+
+      - name: Accept Android SDK Licenses & Ensure Target Platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -d "$SDK_DIR/cmdline-tools" ]; then
+            SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            COMPILE_SDK="$(grep -Eo 'compileSdkVersion[[:space:]]*=[[:space:]]*[0-9]+' android/variables.gradle 2>/dev/null | grep -Eo '[0-9]+' | head -n 1 || echo '37')"
+            if [ ! -d "$SDK_DIR/platforms/android-${COMPILE_SDK}" ]; then
+              yes | "$SDKMANAGER" --install "platforms;android-${COMPILE_SDK}" "platform-tools" > /dev/null 2>&1 || true
+            fi
+            if [ ! -d "$SDK_DIR/build-tools" ] || [ -z "$(ls -A "$SDK_DIR/build-tools" 2>/dev/null || true)" ]; then
+              yes | "$SDKMANAGER" --install "build-tools;35.0.0" > /dev/null 2>&1 || true
+            fi
+          fi
+
+      - name: Build USER Release APK (id.sch.guruadminpro.app)
+        if: ${{ (github.event.inputs.build_variant || 'both') == 'both' || github.event.inputs.build_variant == 'user' }}
+        env:
+          VITE_APP_FLAVOR: user
+          VITE_APP_VERSION: 1.0.${{ github.run_number }}
+          ADI_REGISTRATION_PROPERTIES: ${{ secrets.ADI_REGISTRATION_PROPERTIES }}
+        run: |
+          npm run build:user
+          npx cap sync android
+          npx tsx scripts/generate-android-icons.ts
+          npx tsx scripts/configure-android-build.ts
+          cd android && ./gradlew assembleUserRelease bundleUserRelease --no-daemon
+
+      - name: Build DEVELOPER Release APK (id.sch.guruadminpro.dev)
+        if: ${{ (github.event.inputs.build_variant || 'both') == 'both' || github.event.inputs.build_variant == 'dev' }}
+        env:
+          VITE_APP_FLAVOR: dev
+          VITE_APP_VERSION: 1.0.${{ github.run_number }}
+          VITE_DEV_FIRESTORE_DB_ID: ${{ vars.VITE_DEV_FIRESTORE_DB_ID || '' }}
+          ADI_REGISTRATION_PROPERTIES: ${{ secrets.ADI_REGISTRATION_PROPERTIES }}
+        run: |
+          npm run build:dev
+          npx cap sync android
+          npx tsx scripts/generate-android-icons.ts
+          npx tsx scripts/configure-android-build.ts
+          cd android && ./gradlew assembleDevRelease --no-daemon
+
+      - name: Zipalign and Sign Release APKs (Permanent Keystore v1+v2+v3)
+        id: sign_apk
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ADI_REGISTRATION_PROPERTIES: ${{ secrets.ADI_REGISTRATION_PROPERTIES }}
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS="$(ls -1 "$SDK_DIR/build-tools" 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$BUILD_TOOLS" ]; then
+            echo "Android build-tools not found in $SDK_DIR/build-tools" >&2
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+            KEYSTORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            SIGNING_MODE="Keystore Permanen (Siap Android Developer Console)"
+          else
+            KEYSTORE_PASS="$(openssl rand -hex 16)"
+            KEY_PASS="$KEYSTORE_PASS"
+            KEY_ALIAS="guruadminpro"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KEYSTORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=GURU ADMIN PRO, OU=SMAN 1 CILAMAYA, O=SMAN 1 CILAMAYA, L=Karawang, S=Jawa Barat, C=ID"
+            SIGNING_MODE="Keystore Sementara (Uji Coba)"
+          fi
+
+          mkdir -p release-apk
+          PRIMARY_APK=""
+
+          sign_flavor_apk() {
+            local FLAVOR_DIR="$1"
+            local OUT_NAME="$2"
+            local UNSIGNED_APK
+            UNSIGNED_APK="$(find "android/app/build/outputs/apk/$FLAVOR_DIR/release" -name '*.apk' 2>/dev/null | head -n 1 || true)"
+            if [ -n "$UNSIGNED_APK" ]; then
+              "$SDK_DIR/build-tools/$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "release-apk/${OUT_NAME}-aligned.apk"
+              "$SDK_DIR/build-tools/$BUILD_TOOLS/apksigner" sign \
+                --ks "$KEYSTORE_PATH" \
+                --ks-key-alias "$KEY_ALIAS" \
+                --ks-pass "pass:$KEYSTORE_PASS" \
+                --key-pass "pass:$KEY_PASS" \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --out "release-apk/${OUT_NAME}.apk" \
+                "release-apk/${OUT_NAME}-aligned.apk"
+              rm -f "release-apk/${OUT_NAME}-aligned.apk"
+              "$SDK_DIR/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs "release-apk/${OUT_NAME}.apk"
+              if [ -z "$PRIMARY_APK" ]; then
+                PRIMARY_APK="release-apk/${OUT_NAME}.apk"
+              fi
+            fi
+          }
+
+          sign_flavor_apk "user" "GURU-ADMIN-PRO"
+          sign_flavor_apk "dev" "GURU-ADMIN-PRO-DEV"
+
+          UNSIGNED_AAB="$(find "android/app/build/outputs/bundle/userRelease" -name '*.aab' 2>/dev/null | head -n 1 || true)"
+          AAB_STATUS="Tidak Dibangun"
+          if [ -n "$UNSIGNED_AAB" ]; then
+            cp "$UNSIGNED_AAB" "release-apk/GURU-ADMIN-PRO.aab"
+            jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$KEYSTORE_PASS" \
+              -keypass "$KEY_PASS" \
+              "release-apk/GURU-ADMIN-PRO.aab" \
+              "$KEY_ALIAS"
+            jarsigner -verify -certs "release-apk/GURU-ADMIN-PRO.aab" > /dev/null
+            AAB_STATUS="Tersedia (GURU-ADMIN-PRO.aab siap Google Play Console)"
+          fi
+
+          if [ -z "$PRIMARY_APK" ]; then
+            echo "Tidak ada APK release yang dihasilkan." >&2
+            exit 1
+          fi
+
+          RAW_SHA256="$("$SDK_DIR/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$PRIMARY_APK" | grep -i 'SHA-256 digest:' | head -n 1 | awk -F': ' '{print $2}' | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')"
+          COLON_SHA256="$(echo "$RAW_SHA256" | sed 's/\(..\)/\1:/g; s/:$//')"
+          ADI_STATUS="Belum Disertakan"
+          if [ -n "${ADI_REGISTRATION_PROPERTIES:-}" ] || [ -f "adi-registration.properties" ] || [ -f "android-signing/adi-registration.properties" ]; then
+            ADI_STATUS="Terpasang (assets/adi-registration.properties)"
+          fi
+
+          echo "sha256=$COLON_SHA256" >> "$GITHUB_OUTPUT"
+          echo "signing_mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
+          echo "adi_status=$ADI_STATUS" >> "$GITHUB_OUTPUT"
+          echo "aab_status=$AAB_STATUS" >> "$GITHUB_OUTPUT"
+          echo "version_name=1.0.${GITHUB_RUN_NUMBER:-1}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Build Android APK & Play Store AAB Selesai"
+            echo "- **USER APK:** \`id.sch.guruadminpro.app\` (\`GURU-ADMIN-PRO.apk\`)"
+            echo "- **USER Play Store Bundle:** $AAB_STATUS"
+            echo "- **DEV APK:** \`id.sch.guruadminpro.dev\` (\`GURU-ADMIN-PRO-DEV.apk\`)"
+            echo "- **Versi:** \`1.0.${GITHUB_RUN_NUMBER:-1}\` (versionCode \`${GITHUB_RUN_NUMBER:-1}\`)"
+            echo "- **Mode Signing:** $SIGNING_MODE"
+            echo "- **SHA-256 Fingerprint:** \`$COLON_SHA256\`"
+            echo "- **ADI Ownership Asset:** $ADI_STATUS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Publish Direct .APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: latest-android-apk
+          name: GURU ADMIN PRO (Android .APK Terbaru)
+          body: |
+            Installer Android resmi **GURU ADMIN PRO** (Signed Universal Release APK, Android 8.0+).
+
+            - **Varian User (Produksi Guru & Admin):** `GURU-ADMIN-PRO.apk` (`id.sch.guruadminpro.app`)
+            - **Google Play App Bundle:** `GURU-ADMIN-PRO.aab` (${{ steps.sign_apk.outputs.aab_status }})
+            - **Varian Developer (Pengujian & Diagnostik):** `GURU-ADMIN-PRO-DEV.apk` (`id.sch.guruadminpro.dev`)
+            - **Versi:** `${{ steps.sign_apk.outputs.version_name }}` (Build #${{ github.run_number }})
+            - **Mode Signing:** ${{ steps.sign_apk.outputs.signing_mode }}
+            - **SHA-256 Fingerprint:** `${{ steps.sign_apk.outputs.sha256 }}`
+            - **ADI Ownership Asset:** ${{ steps.sign_apk.outputs.adi_status }}
+
+            ### Catatan Pemasangan & Publikasi:
+            - Untuk publikasi resmi ke Google Play Store (menghilangkan peringatan Play Protect bagi semua pengguna), unggah **GURU-ADMIN-PRO.aab** di Google Play Console.
+            - Untuk pemasangan langsung guru & admin sekolah tanpa Play Store, unduh **GURU-ADMIN-PRO.apk** setelah mendaftarkan `id.sch.guruadminpro.app`, SHA-256, dan `adi-registration.properties` di Android Developer Console.
+          files: |
+            release-apk/*.apk
+            release-apk/*.aab
+          make_latest: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GURU-ADMIN-PRO-APK
+          path: |
+            release-apk/*.apk
+            release-apk/*.aab
