@@ -1,11 +1,15 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   onAuthStateChanged,
   type User as FirebaseUser,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   initializeFirestore,
@@ -194,7 +198,9 @@ function loadGoogleIdentityScript(): Promise<void> {
   return gisLoadPromise;
 }
 
-async function requestTokenViaGis(): Promise<{ email: string | null; accessToken: string }> {
+async function requestTokenViaGis(
+  scopes: readonly string[] = WORKSPACE_SCOPES,
+): Promise<{ email: string | null; accessToken: string }> {
   const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
   if (!clientId) {
     throw new Error('OAuth Client ID belum dikonfigurasi pada proyek ini.');
@@ -210,7 +216,7 @@ async function requestTokenViaGis(): Promise<{ email: string | null; accessToken
   const accessToken = await new Promise<string>((resolve, reject) => {
     const client = initTokenClient({
       client_id: clientId,
-      scope: WORKSPACE_SCOPES.join(' '),
+      scope: scopes.join(' '),
       callback: (resp) => {
         if (resp.error || !resp.access_token) {
           reject(new Error(resp.error_description || resp.error || 'Otorisasi Google tidak disetujui.'));
@@ -368,19 +374,127 @@ if (typeof window !== 'undefined' && db) {
   void testConnection();
 }
 
-export async function signInWithGoogleFirebase(): Promise<FirebaseUser> {
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function isCapacitorNativeApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  }).Capacitor;
+  try {
+    return Boolean(cap?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
+export function shouldFallbackFromPopupError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (raw.includes('popup-closed-by-user')) return false;
+  return (
+    isUnauthorizedDomainError(err) ||
+    raw.includes('popup-blocked') ||
+    raw.includes('operation-not-supported') ||
+    raw.includes('cancelled-popup-request') ||
+    raw.includes('web-storage-unsupported')
+  );
+}
+
+const GOOGLE_IDENTITY_AND_WORKSPACE_SCOPES = [
+  'openid',
+  'email',
+  'profile',
+  ...WORKSPACE_SCOPES,
+] as const;
+
+let cachedRedirectResultPromise: Promise<UserCredential | null> | null = null;
+
+function cacheGoogleCredentialTokens(result: UserCredential): void {
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (credential?.accessToken) {
+    cachedWorkspaceAccessToken = credential.accessToken;
+    cachedWorkspaceUserEmail = result.user.email ?? null;
+  }
+}
+
+export async function consumeGoogleRedirectResult(): Promise<FirebaseUser | null> {
+  if (typeof window === 'undefined') return null;
+  if (!cachedRedirectResultPromise) {
+    cachedRedirectResultPromise = getRedirectResult(auth).catch(() => null);
+  }
+  const result = await cachedRedirectResultPromise;
+  if (!result) return null;
+  cacheGoogleCredentialTokens(result);
+  return result.user;
+}
+
+export type GoogleFirebaseLoginOutcome =
+  | { status: 'signed-in'; user: FirebaseUser }
+  | { status: 'redirecting' };
+
+async function tryGisFirebaseSignIn(): Promise<FirebaseUser> {
+  const gisResult = await requestTokenViaGis(GOOGLE_IDENTITY_AND_WORKSPACE_SCOPES);
+  const credential = GoogleAuthProvider.credential(null, gisResult.accessToken);
+  const result = await signInWithCredential(auth, credential);
+  cachedWorkspaceAccessToken = gisResult.accessToken;
+  cachedWorkspaceUserEmail = result.user.email ?? gisResult.email ?? null;
+  return result.user;
+}
+
+export async function signInWithGoogleFirebaseWithFallback(): Promise<GoogleFirebaseLoginOutcome> {
   isWorkspaceSigningIn = true;
   try {
-    const result = await signInWithPopup(auth, googleProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
-      cachedWorkspaceAccessToken = credential.accessToken;
-      cachedWorkspaceUserEmail = result.user.email ?? null;
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      cacheGoogleCredentialTokens(result);
+      return { status: 'signed-in', user: result.user };
+    } catch (firebaseErr) {
+      if (!shouldFallbackFromPopupError(firebaseErr)) {
+        throw firebaseErr;
+      }
+
+      // 1. Try Google Identity Services token -> Firebase credential (works on authorized origins without authDomain popup)
+      try {
+        const user = await tryGisFirebaseSignIn();
+        return { status: 'signed-in', user };
+      } catch (gisErr) {
+        const gisMsg = gisErr instanceof Error ? gisErr.message : String(gisErr ?? '');
+        if (gisMsg.toLowerCase().includes('popup_closed') || gisMsg.toLowerCase().includes('access_denied')) {
+          throw new Error('auth/popup-closed-by-user');
+        }
+      }
+
+      // 2. Top-level mobile/desktop browser or PWA: fall back to popup-free full-page redirect
+      const inIframe = isEmbeddedIframe();
+      const isNative = isCapacitorNativeApp();
+      if (!inIframe && !isNative) {
+        await signInWithRedirect(auth, googleProvider);
+        return { status: 'redirecting' };
+      }
+
+      if (isNative) {
+        throw new Error('auth/apk-webview-google-blocked');
+      }
+      throw new Error('auth/iframe-google-blocked');
     }
-    return result.user;
   } finally {
     isWorkspaceSigningIn = false;
   }
+}
+
+export async function signInWithGoogleFirebase(): Promise<FirebaseUser> {
+  const outcome = await signInWithGoogleFirebaseWithFallback();
+  if (outcome.status === 'signed-in') {
+    return outcome.user;
+  }
+  throw new Error('Mengalihkan ke halaman masuk Google...');
 }
 
 export async function signInWithGoogleWorkspace(): Promise<{

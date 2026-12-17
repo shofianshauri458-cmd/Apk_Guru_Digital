@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Download, Eye, EyeOff, GraduationCap, KeyRound, Lock, LogIn, Mail, Moon, Share2, ShieldCheck, Sun, UserPlus } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
+import { Check, Download, ExternalLink, Eye, EyeOff, GraduationCap, KeyRound, Lock, LogIn, Mail, Moon, Share2, ShieldCheck, Sun, UserPlus } from 'lucide-react';
 import type { AppDatabase, AppThemeId, UserAccount, UserRole } from '../types';
 import { DEFAULT_GURU_PERMISSIONS, findUserByIdentifier, generateSalt, hashPassword, validatePortalUser, verifyUserPassword } from '../utils/auth';
 import { generateInternalId } from '../utils/calculations';
@@ -7,9 +8,16 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import { tryParseJsonResponse } from '../utils/http';
 import { APP_THEMES } from '../utils/themes';
 import { APP_VARIANT } from '../config/appVariant';
-import { signInWithGoogleFirebase } from '../lib/firebase';
+import {
+  auth,
+  consumeGoogleRedirectResult,
+  isEmbeddedIframe,
+  signInWithGoogleFirebaseWithFallback,
+} from '../lib/firebase';
 import { ensureFirebaseUserMembership, fetchFullSchoolFromFirestore } from '../lib/firebaseSync';
 import { PWAInstallButton } from './PWAInstallButton';
+
+const PENDING_GOOGLE_ROLE_KEY = 'guru_admin_pro_pending_google_role_v1';
 
 interface AuthScreenProps {
   db: AppDatabase;
@@ -70,6 +78,95 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [publicApkUrl, setPublicApkUrl] = useState<string | null>(null);
   const [publicCertSha256, setPublicCertSha256] = useState<string | null>(null);
   const [sharedCopied, setSharedCopied] = useState(false);
+  const [showOpenFullTab, setShowOpenFullTab] = useState(false);
+
+  const latestDbRef = useRef(db);
+  latestDbRef.current = db;
+  const onLoginSuccessRef = useRef(onLoginSuccess);
+  onLoginSuccessRef.current = onLoginSuccess;
+  const onApplySyncedDbRef = useRef(onApplySyncedDb);
+  onApplySyncedDbRef.current = onApplySyncedDb;
+
+  const completeGoogleFirebaseLogin = useCallback(
+    async (fbUser: FirebaseUser, targetRole: UserRole) => {
+      const currentDb = latestDbRef.current;
+      const emailNorm = (fbUser.email ?? '').trim().toLowerCase();
+
+      let activeUsers = currentDb.users;
+      try {
+        const membership = await ensureFirebaseUserMembership(fbUser, currentDb.school.id, currentDb.users);
+        if (membership.isAdmin || membership.isActiveMember) {
+          const remote = await fetchFullSchoolFromFirestore(
+            currentDb.school.id,
+            currentDb,
+            fbUser,
+            membership.isAdmin,
+          );
+          if (remote.exists) {
+            activeUsers = remote.database.users;
+            onApplySyncedDbRef.current?.(remote.database, 'firebase');
+          }
+        }
+      } catch {
+        // Fallback to local users if offline or cloud not initialized yet
+      }
+
+      const existing =
+        activeUsers.find(
+          (u) => u.email.trim().toLowerCase() === emailNorm && u.role === targetRole
+        ) ??
+        activeUsers.find((u) => u.email.trim().toLowerCase() === emailNorm);
+
+      const portalCheck = validatePortalUser(existing, targetRole);
+      if (!portalCheck.ok) {
+        setErrorMsg(
+          portalCheck.reason === 'not-found'
+            ? `Email Google (${fbUser.email || '-'}) belum terdaftar sebagai ${
+                targetRole === 'admin' ? 'Akun Admin' : 'Akun Guru'
+              } di database sekolah.`
+            : portalCheck.message
+        );
+        return;
+      }
+      onLoginSuccessRef.current(portalCheck.user, true);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const pendingRoleRaw =
+      typeof window !== 'undefined' ? sessionStorage.getItem(PENDING_GOOGLE_ROLE_KEY) : null;
+    if (!pendingRoleRaw && typeof window !== 'undefined' && isEmbeddedIframe()) {
+      return;
+    }
+
+    void (async () => {
+      try {
+        const redirectedUser = await consumeGoogleRedirectResult();
+        const recoveredUser =
+          redirectedUser || (pendingRoleRaw && auth.currentUser?.email ? auth.currentUser : null);
+        if (typeof window !== 'undefined') {
+          sessionStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
+        }
+        if (!active || !recoveredUser) return;
+        const targetRole: UserRole = pendingRoleRaw === 'admin' ? 'admin' : 'guru';
+        setPortalRole(targetRole);
+        setBusy(true);
+        await completeGoogleFirebaseLogin(recoveredUser, targetRole);
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : '';
+        if (msg) setErrorMsg(msg);
+      } finally {
+        if (active) setBusy(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [completeGoogleFirebaseLogin]);
 
   useEffect(() => {
     let active = true;
@@ -243,57 +340,51 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleGoogleLogin = async () => {
     setErrorMsg('');
+    setSuccessMsg('');
+    setShowOpenFullTab(false);
     setBusy(true);
+    let isRedirecting = false;
     try {
-      const fbUser = await signInWithGoogleFirebase();
-      const emailNorm = (fbUser.email ?? '').trim().toLowerCase();
-
-      let activeUsers = db.users;
-      try {
-        const membership = await ensureFirebaseUserMembership(fbUser, db.school.id, db.users);
-        if (membership.isAdmin || membership.isActiveMember) {
-          const remote = await fetchFullSchoolFromFirestore(
-            db.school.id,
-            db,
-            fbUser,
-            membership.isAdmin,
-          );
-          if (remote.exists) {
-            activeUsers = remote.database.users;
-            onApplySyncedDb?.(remote.database, 'firebase');
-          }
-        }
-      } catch {
-        // Fallback to local users if offline or cloud not initialized yet
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(PENDING_GOOGLE_ROLE_KEY, portalRole);
       }
-
-      const existing =
-        activeUsers.find(
-          (u) => u.email.trim().toLowerCase() === emailNorm && u.role === portalRole
-        ) ??
-        activeUsers.find((u) => u.email.trim().toLowerCase() === emailNorm);
-
-      const portalCheck = validatePortalUser(existing, portalRole);
-      if (!portalCheck.ok) {
-        setErrorMsg(
-          portalCheck.reason === 'not-found'
-            ? `Email Google (${fbUser.email || '-'}) belum terdaftar sebagai ${
-                portalRole === 'admin' ? 'Akun Admin' : 'Akun Guru'
-              } di database sekolah.`
-            : portalCheck.message
-        );
+      const outcome = await signInWithGoogleFirebaseWithFallback();
+      if (outcome.status === 'redirecting') {
+        isRedirecting = true;
+        setSuccessMsg('Mengalihkan ke halaman masuk Google...');
         return;
       }
-      onLoginSuccess(portalCheck.user, true);
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
+      }
+      await completeGoogleFirebaseLogin(outcome.user, portalRole);
     } catch (err) {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
+      }
       const rawMsg = err instanceof Error ? err.message : '';
-      if (
+      if (rawMsg.includes('apk-webview-google-blocked')) {
+        setErrorMsg(
+          'Login Google langsung di dalam aplikasi APK diblokir oleh kebijakan keamanan browser/WebView perangkat. Silakan masuk menggunakan form Email/NIP dan kata sandi Anda di bawah, atau buka aplikasi Web/PWA di Chrome HP untuk masuk dengan Google.'
+        );
+      } else if (
+        rawMsg.includes('iframe-google-blocked') ||
+        (isEmbeddedIframe() &&
+          (rawMsg.includes('unauthorized-domain') ||
+            rawMsg.includes('popup-blocked') ||
+            rawMsg.includes('operation-not-supported')))
+      ) {
+        setShowOpenFullTab(true);
+        setErrorMsg(
+          'Login Google tidak dapat dibuka di dalam tampilan pratinjau/iframe. Ketuk "Buka di Tab Browser Penuh" di bawah, atau masuk menggunakan form Email/NIP dan kata sandi Anda.'
+        );
+      } else if (
         rawMsg.includes('unauthorized-domain') ||
         rawMsg.includes('popup-blocked') ||
         rawMsg.includes('operation-not-supported')
       ) {
         setErrorMsg(
-          'Popup Login Google diblokir oleh domain pratinjau/iframe. Silakan masuk menggunakan form email/NIP dan kata sandi Anda.'
+          'Browser HP memblokir popup Login Google. Izinkan popup/redirect untuk situs ini atau masuk menggunakan form Email/NIP dan kata sandi Anda.'
         );
       } else if (rawMsg.includes('popup-closed-by-user')) {
         setErrorMsg('Login Google dibatalkan. Anda tetap dapat masuk menggunakan email/NIP dan kata sandi.');
@@ -301,9 +392,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setErrorMsg(rawMsg || 'Login Google gagal. Silakan masuk menggunakan kata sandi akun Anda.');
       }
     } finally {
-      setBusy(false);
+      if (!isRedirecting) {
+        setBusy(false);
+      }
     }
   };
+
+  const fullTabUrl =
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.href)
+      ? window.location.href
+      : null;
 
   return (
     <div className="min-h-screen flex flex-col justify-between p-4 sm:p-8">
@@ -522,8 +620,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           )}
 
           {errorMsg && (
-            <div role="alert" className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-sm text-red-700 dark:text-red-300">
-              {errorMsg}
+            <div role="alert" className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-sm text-red-700 dark:text-red-300 space-y-2.5">
+              <p>{errorMsg}</p>
+              {showOpenFullTab && fullTabUrl && (
+                <a
+                  href={fullTabUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka di Tab Browser Penuh</span>
+                </a>
+              )}
             </div>
           )}
           {successMsg && (
