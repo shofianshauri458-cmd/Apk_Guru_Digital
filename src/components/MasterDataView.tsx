@@ -24,11 +24,13 @@ import type { CloudSyncStatus } from '../hooks/useAppDatabase';
 import type { AppDatabase, MasterSheetBinding, UserAccount } from '../types';
 import {
   clearWorkspaceAccessToken,
+  consumeGoogleRedirectResult,
   formatGoogleAuthErrorMessage,
+  getLastGoogleRedirectError,
   getWorkspaceAccessToken,
   getWorkspaceUserEmail,
   isUnauthorizedDomainError,
-  signInWithGoogleWorkspace,
+  signInWithGoogleWorkspaceWithFallback,
   subscribeFirebaseAuth,
 } from '../lib/firebase';
 import {
@@ -156,6 +158,54 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (sessionStorage.getItem('guru_admin_pro_pending_workspace_sync_v1') !== '1') return;
+
+    let active = true;
+    void (async () => {
+      try {
+        const redirectedUser = await consumeGoogleRedirectResult();
+        const redirectErr = getLastGoogleRedirectError();
+        sessionStorage.removeItem('guru_admin_pro_pending_workspace_sync_v1');
+        if (!active) return;
+
+        const freshToken = getWorkspaceAccessToken();
+        if (freshToken) {
+          const resolvedEmail = redirectedUser?.email ?? getWorkspaceUserEmail();
+          setGoogleEmail(resolvedEmail);
+          setAccessToken(freshToken);
+          notify(
+            `Terhubung dengan Google (${resolvedEmail ?? 'Akun Google'}).`,
+            'success'
+          );
+          const found = await findMasterSpreadsheet(freshToken, MASTER_SPREADSHEET_NAME);
+          if (active && found) {
+            setBinding({ ...found, syncMode: 'oauth' });
+            saveStoredMasterBinding({ ...found, syncMode: 'oauth' });
+            notify(`Master Spreadsheet "${found.spreadsheetTitle}" ditemukan dan ditautkan.`, 'info');
+          }
+        } else if (redirectErr) {
+          if (isUnauthorizedDomainError(redirectErr)) {
+            setDomainBlockedHost(currentHost || 'domain-ini');
+          }
+          const friendlyMsg = formatGoogleAuthErrorMessage(redirectErr);
+          setErrorMsg(friendlyMsg);
+          notify(friendlyMsg, 'error');
+        }
+      } catch (err) {
+        if (!active) return;
+        const friendlyMsg = formatGoogleAuthErrorMessage(err);
+        setErrorMsg(friendlyMsg);
+        notify(friendlyMsg, 'error');
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [currentHost, notify]);
+
   const persistBinding = (next: MasterSheetBinding | null) => {
     setBinding(next);
     saveStoredMasterBinding(next);
@@ -178,22 +228,37 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
     setErrorMsg('');
     setDomainBlockedHost(null);
     setBusyAction('auth');
+    let isRedirecting = false;
     try {
-      const { email, accessToken: freshToken, authVia } = await signInWithGoogleWorkspace();
-      const resolvedEmail = email ?? getWorkspaceUserEmail();
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('guru_admin_pro_pending_workspace_sync_v1', '1');
+      }
+      const outcome = await signInWithGoogleWorkspaceWithFallback();
+      if (outcome.status === 'redirecting') {
+        isRedirecting = true;
+        notify('Mengalihkan ke halaman izin Google Drive & Sheets...', 'info');
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('guru_admin_pro_pending_workspace_sync_v1');
+      }
+      const resolvedEmail = outcome.email ?? getWorkspaceUserEmail();
       setGoogleEmail(resolvedEmail);
-      setAccessToken(freshToken);
+      setAccessToken(outcome.accessToken);
       notify(
-        `Terhubung dengan Google (${resolvedEmail ?? 'Akun Google'})${authVia === 'gis' ? ' via OAuth Langsung' : ''}.`,
+        `Terhubung dengan Google (${resolvedEmail ?? 'Akun Google'})${outcome.authVia === 'gis' ? ' via OAuth Langsung' : ''}.`,
         'success'
       );
 
-      const found = await findMasterSpreadsheet(freshToken, MASTER_SPREADSHEET_NAME);
+      const found = await findMasterSpreadsheet(outcome.accessToken, MASTER_SPREADSHEET_NAME);
       if (found) {
         persistBinding({ ...found, syncMode: 'oauth' });
         notify(`Master Spreadsheet "${found.spreadsheetTitle}" ditemukan dan ditautkan.`, 'info');
       }
     } catch (err) {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('guru_admin_pro_pending_workspace_sync_v1');
+      }
       if (isUnauthorizedDomainError(err)) {
         setDomainBlockedHost(currentHost || 'domain-ini');
       }
@@ -201,7 +266,9 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       setErrorMsg(friendlyMsg);
       notify(friendlyMsg, 'error');
     } finally {
-      setBusyAction(null);
+      if (!isRedirecting) {
+        setBusyAction(null);
+      }
     }
   };
 

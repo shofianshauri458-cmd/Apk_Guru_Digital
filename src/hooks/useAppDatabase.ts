@@ -15,11 +15,15 @@ import { resolveAppThemeId } from '../utils/themes';
 import { computeDatabaseContentHash, getOrCreateDeviceId, shouldAcceptRemoteSnapshot } from '../utils/sync';
 import { APP_VARIANT, recordDevDiagnostic } from '../config/appVariant';
 import {
+  consumeGoogleRedirectResult,
   db as firestoreDb,
+  getLastGoogleRedirectError,
   getWorkspaceAccessToken,
-  signInWithGoogleFirebase,
+  isUnauthorizedDomainError,
+  signInWithGoogleFirebaseWithFallback,
   signOutFirebase,
   subscribeFirebaseAuth,
+  waitForGoogleRedirectOrCurrentUser,
 } from '../lib/firebase';
 import {
   checkIsFirebaseAdmin,
@@ -44,6 +48,7 @@ const DB_STORAGE_KEY = APP_VARIANT.storageDbKey;
 const SESSION_STORAGE_KEY = APP_VARIANT.storageSessionKey;
 const THEME_STORAGE_KEY = 'guru_admin_pro_theme_v1';
 const APP_THEME_STORAGE_KEY = 'guru_admin_pro_app_theme_v1';
+const PENDING_GOOGLE_SYNC_KEY = 'guru_admin_pro_pending_google_sync_v1';
 
 export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'needs-auth' | 'error';
 
@@ -592,15 +597,8 @@ export function useAppDatabase() {
     isOnline,
   ]);
 
-  // Connect Google Sign-In directly from inside the app for instant real-time Laptop <-> HP sync
-  const connectGoogleRealtimeSync = useCallback(async () => {
-    if (!isOnline) {
-      notify('Perangkat sedang offline. Hubungkan internet terlebih dahulu.', 'info');
-      return;
-    }
-    try {
-      setCloudSyncStatus('syncing');
-      const fbUser = await signInWithGoogleFirebase();
+  const finalizeGoogleCloudSync = useCallback(
+    async (fbUser: FirebaseUser) => {
       const membership = await ensureFirebaseUserMembership(
         fbUser,
         latestDbRef.current.school.id,
@@ -638,7 +636,10 @@ export function useAppDatabase() {
             lastPushedFirebaseHashRef.current = remote.remoteHash;
             setCloudSyncStatus('synced');
           }
-          notify(`Auto-Sync Google aktif (${fbUser.email ?? 'Akun Google'}). Perubahan Laptop ↔ HP kini otomatis.`, 'success');
+          notify(
+            `Auto-Sync Google aktif (${fbUser.email ?? 'Akun Google'}). Perubahan Laptop ↔ HP kini otomatis.`,
+            'success',
+          );
         } else if (membership.isAdmin) {
           await executeFirestorePush(fbUser, true, true);
           notify('Auto-Sync Google aktif! Data sekolah awal berhasil diunggah ke cloud.', 'success');
@@ -650,12 +651,111 @@ export function useAppDatabase() {
         setCloudSyncStatus('needs-auth');
         notify('Akun Google terhubung, pastikan email terdaftar & aktif sebagai Guru/Admin untuk sync cloud.', 'info');
       }
-    } catch (err) {
-      setCloudSyncStatus('error');
-      const msg = err instanceof Error ? err.message : 'Gagal menghubungkan Auto-Sync Google.';
-      notify(msg, 'error');
+    },
+    [applySyncedDatabase, executeFirestorePush, notify],
+  );
+
+  // Resume Google Auto-Sync or Workspace OAuth automatically when returning from mobile Chrome signInWithRedirect
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hasPendingCloudSync = sessionStorage.getItem(PENDING_GOOGLE_SYNC_KEY) === '1';
+    const hasPendingWorkspaceSync =
+      sessionStorage.getItem('guru_admin_pro_pending_workspace_sync_v1') === '1';
+    if (!hasPendingCloudSync && !hasPendingWorkspaceSync) return;
+
+    let active = true;
+    void (async () => {
+      try {
+        if (!hasPendingCloudSync && hasPendingWorkspaceSync) {
+          const wsUser = await consumeGoogleRedirectResult();
+          if (active && wsUser && getWorkspaceAccessToken()) {
+            notify(
+              `Akun Google (${wsUser.email ?? 'Google'}) terhubung. Buka Master Data untuk menyinkronkan Spreadsheet.`,
+              'success',
+            );
+          }
+          return;
+        }
+
+        const fbUser = await waitForGoogleRedirectOrCurrentUser();
+        const redirectErr = getLastGoogleRedirectError();
+        sessionStorage.removeItem(PENDING_GOOGLE_SYNC_KEY);
+        if (!active) return;
+        if (fbUser) {
+          setCloudSyncStatus('syncing');
+          await finalizeGoogleCloudSync(fbUser);
+        } else if (redirectErr) {
+          setCloudSyncStatus('error');
+          const msg = isUnauthorizedDomainError(redirectErr)
+            ? `Domain "${window.location.hostname || 'aplikasi ini'}" belum diizinkan pada Firebase Auth Console. Gunakan Mode Bridge Apps Script untuk sinkronisasi.`
+            : redirectErr instanceof Error
+              ? redirectErr.message
+              : 'Gagal menyelesaikan sinkronisasi Google.';
+          notify(msg, 'error');
+        }
+      } catch (err) {
+        if (!active) return;
+        setCloudSyncStatus('error');
+        notify(
+          err instanceof Error ? err.message : 'Gagal menyelesaikan sinkronisasi Auto-Sync Google.',
+          'error',
+        );
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [finalizeGoogleCloudSync, notify]);
+
+  // Connect Google Sign-In directly from inside the app for instant real-time Laptop <-> HP sync
+  const connectGoogleRealtimeSync = useCallback(async () => {
+    if (!isOnline) {
+      notify('Perangkat sedang offline. Hubungkan internet terlebih dahulu.', 'info');
+      return;
     }
-  }, [applySyncedDatabase, executeFirestorePush, isOnline, notify]);
+    let isRedirecting = false;
+    try {
+      setCloudSyncStatus('syncing');
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(PENDING_GOOGLE_SYNC_KEY, '1');
+      }
+      const outcome = await signInWithGoogleFirebaseWithFallback();
+      if (outcome.status === 'redirecting') {
+        isRedirecting = true;
+        notify('Mengalihkan ke halaman masuk Google untuk mengaktifkan Auto-Sync...', 'info');
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(PENDING_GOOGLE_SYNC_KEY);
+      }
+      await finalizeGoogleCloudSync(outcome.user);
+    } catch (err) {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(PENDING_GOOGLE_SYNC_KEY);
+      }
+      setCloudSyncStatus('error');
+      const rawMsg = err instanceof Error ? err.message : '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      let msg = rawMsg || 'Gagal menghubungkan Auto-Sync Google.';
+      if (rawMsg.includes('apk-webview-google-blocked')) {
+        msg =
+          'Login Google di dalam APK WebView diblokir perangkat. Gunakan versi Web/PWA di Chrome HP atau sinkronkan lewat Mode Bridge Apps Script di Master Data.';
+      } else if (rawMsg.includes('iframe-google-blocked')) {
+        msg =
+          'Login Google tidak dapat dibuka di tampilan pratinjau/iframe. Buka aplikasi di tab browser penuh untuk mengaktifkan Auto-Sync Google.';
+      } else if (isUnauthorizedDomainError(err)) {
+        msg = `Domain "${host || 'aplikasi ini'}" belum terdaftar di Authorized Domains Firebase Auth Console. Gunakan Mode Bridge Apps Script atau buka dari URL resmi aplikasi.`;
+      } else if (rawMsg.includes('popup-closed-by-user')) {
+        msg = 'Login Google dibatalkan sebelum selesai.';
+      }
+      notify(msg, 'error');
+    } finally {
+      if (!isRedirecting && typeof window !== 'undefined') {
+        // Ensure no stale redirect flag remains unless navigation was triggered
+      }
+    }
+  }, [finalizeGoogleCloudSync, isOnline, notify]);
 
   const runSyncNow = useCallback(async () => {
     if (!isOnline) {

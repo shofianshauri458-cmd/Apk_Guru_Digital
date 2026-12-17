@@ -9,10 +9,11 @@ import { tryParseJsonResponse } from '../utils/http';
 import { APP_THEMES } from '../utils/themes';
 import { APP_VARIANT } from '../config/appVariant';
 import {
-  auth,
-  consumeGoogleRedirectResult,
+  getLastGoogleRedirectError,
   isEmbeddedIframe,
+  isUnauthorizedDomainError,
   signInWithGoogleFirebaseWithFallback,
+  waitForGoogleRedirectOrCurrentUser,
 } from '../lib/firebase';
 import { ensureFirebaseUserMembership, fetchFullSchoolFromFirestore } from '../lib/firebaseSync';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -143,13 +144,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     void (async () => {
       try {
-        const redirectedUser = await consumeGoogleRedirectResult();
-        const recoveredUser =
-          redirectedUser || (pendingRoleRaw && auth.currentUser?.email ? auth.currentUser : null);
+        const recoveredUser = await waitForGoogleRedirectOrCurrentUser();
+        const redirectErr = getLastGoogleRedirectError();
         if (typeof window !== 'undefined') {
           sessionStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
         }
-        if (!active || !recoveredUser) return;
+        if (!active) return;
+        if (!recoveredUser) {
+          if (pendingRoleRaw && redirectErr) {
+            if (isUnauthorizedDomainError(redirectErr)) {
+              const host = typeof window !== 'undefined' ? window.location.hostname : '';
+              setErrorMsg(
+                `Domain "${host || 'aplikasi ini'}" belum terdaftar di Authorized Domains Firebase Auth. Silakan masuk menggunakan form Email/NIP dan kata sandi Anda di bawah.`
+              );
+            } else {
+              const msg = redirectErr instanceof Error ? redirectErr.message : '';
+              if (msg) setErrorMsg(msg);
+            }
+          }
+          return;
+        }
         const targetRole: UserRole = pendingRoleRaw === 'admin' ? 'admin' : 'guru';
         setPortalRole(targetRole);
         setBusy(true);
@@ -370,7 +384,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       } else if (
         rawMsg.includes('iframe-google-blocked') ||
         (isEmbeddedIframe() &&
-          (rawMsg.includes('unauthorized-domain') ||
+          (isUnauthorizedDomainError(err) ||
             rawMsg.includes('popup-blocked') ||
             rawMsg.includes('operation-not-supported')))
       ) {
@@ -378,13 +392,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setErrorMsg(
           'Login Google tidak dapat dibuka di dalam tampilan pratinjau/iframe. Ketuk "Buka di Tab Browser Penuh" di bawah, atau masuk menggunakan form Email/NIP dan kata sandi Anda.'
         );
+      } else if (isUnauthorizedDomainError(err)) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setErrorMsg(
+          `Domain "${host || 'aplikasi ini'}" belum terdaftar di Authorized Domains Firebase Auth Console. Silakan masuk menggunakan form Email/NIP dan kata sandi Anda di bawah (sinkronisasi data tetap bisa memakai Mode Bridge Apps Script), atau tambahkan domain ini di Firebase Console > Authentication > Settings > Authorized domains.`
+        );
       } else if (
-        rawMsg.includes('unauthorized-domain') ||
         rawMsg.includes('popup-blocked') ||
-        rawMsg.includes('operation-not-supported')
+        rawMsg.includes('operation-not-supported') ||
+        rawMsg.includes('cancelled-popup-request') ||
+        rawMsg.includes('web-storage-unsupported')
       ) {
         setErrorMsg(
-          'Browser HP memblokir popup Login Google. Izinkan popup/redirect untuk situs ini atau masuk menggunakan form Email/NIP dan kata sandi Anda.'
+          'Browser HP memblokir popup/redirect Login Google. Izinkan popup & pengalihan untuk situs ini atau masuk menggunakan form Email/NIP dan kata sandi Anda.'
         );
       } else if (rawMsg.includes('popup-closed-by-user')) {
         setErrorMsg('Login Google dibatalkan. Anda tetap dapat masuk menggunakan email/NIP dan kata sandi.');

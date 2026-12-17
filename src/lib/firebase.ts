@@ -3,7 +3,6 @@ import {
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
-  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -111,15 +110,18 @@ function createFirestoreInstance(databaseId: string | null): Firestore | null {
 export const db: Firestore | null = createFirestoreInstance(activeFirestoreDbId);
 
 export const auth = getAuth(app);
-const googleProvider = new GoogleAuthProvider();
+const firebaseGoogleProvider = new GoogleAuthProvider();
+firebaseGoogleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive.file',
 ] as const;
 
+const workspaceGoogleProvider = new GoogleAuthProvider();
+workspaceGoogleProvider.setCustomParameters({ prompt: 'select_account' });
 for (const scope of WORKSPACE_SCOPES) {
-  googleProvider.addScope(scope);
+  workspaceGoogleProvider.addScope(scope);
 }
 
 // Strict in-memory cache for Google Workspace OAuth access token (never persisted to storage)
@@ -264,11 +266,17 @@ export function formatGoogleAuthErrorMessage(err: unknown): string {
   if (raw.includes('popup-closed-by-user') || raw.includes('popup_closed')) {
     return 'Popup login Google ditutup sebelum selesai. Silakan klik "Sign in with Google" kembali.';
   }
+  if (raw.includes('apk-webview-google-blocked')) {
+    return 'Login OAuth Google langsung di dalam APK WebView diblokir oleh kebijakan keamanan perangkat. Buka versi Web/PWA di Chrome HP atau gunakan "Mode Bridge Apps Script" di bawah.';
+  }
+  if (raw.includes('iframe-google-blocked')) {
+    return 'Login Google tidak dapat dijalankan di dalam tampilan pratinjau/iframe. Buka aplikasi di tab browser penuh atau gunakan "Mode Bridge Apps Script".';
+  }
   if (isUnauthorizedDomainError(err)) {
-    return `Domain "${host || 'aplikasi ini'}" belum diizinkan pada Firebase Auth / OAuth Console (auth/unauthorized-domain). Gunakan tab "Mode Bridge Apps Script" di bawah agar langsung terhubung ke 1 Google Spreadsheet di semua HP & Laptop tanpa error domain!`;
+    return `Domain "${host || 'aplikasi ini'}" belum diizinkan pada Firebase Auth Console (auth/unauthorized-domain). Gunakan tab "Mode Bridge Apps Script" di bawah agar langsung terhubung ke 1 Google Spreadsheet di semua HP & Laptop tanpa error domain!`;
   }
   if (raw.includes('popup-blocked')) {
-    return 'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini atau gunakan tab "Mode Bridge Apps Script".';
+    return 'Popup login Google diblokir oleh browser. Izinkan popup/redirect untuk situs ini atau gunakan tab "Mode Bridge Apps Script".';
   }
   return raw || 'Gagal menghubungkan akun Google Drive & Spreadsheet.';
 }
@@ -398,23 +406,18 @@ export function isCapacitorNativeApp(): boolean {
 export function shouldFallbackFromPopupError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   if (raw.includes('popup-closed-by-user')) return false;
+  if (isUnauthorizedDomainError(err)) return false;
   return (
-    isUnauthorizedDomainError(err) ||
     raw.includes('popup-blocked') ||
     raw.includes('operation-not-supported') ||
     raw.includes('cancelled-popup-request') ||
-    raw.includes('web-storage-unsupported')
+    raw.includes('web-storage-unsupported') ||
+    raw.includes('auth/internal-error')
   );
 }
 
-const GOOGLE_IDENTITY_AND_WORKSPACE_SCOPES = [
-  'openid',
-  'email',
-  'profile',
-  ...WORKSPACE_SCOPES,
-] as const;
-
 let cachedRedirectResultPromise: Promise<UserCredential | null> | null = null;
+let lastRedirectError: unknown = null;
 
 function cacheGoogleCredentialTokens(result: UserCredential): void {
   const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -427,7 +430,11 @@ function cacheGoogleCredentialTokens(result: UserCredential): void {
 export async function consumeGoogleRedirectResult(): Promise<FirebaseUser | null> {
   if (typeof window === 'undefined') return null;
   if (!cachedRedirectResultPromise) {
-    cachedRedirectResultPromise = getRedirectResult(auth).catch(() => null);
+    lastRedirectError = null;
+    cachedRedirectResultPromise = getRedirectResult(auth).catch((err) => {
+      lastRedirectError = err;
+      return null;
+    });
   }
   const result = await cachedRedirectResultPromise;
   if (!result) return null;
@@ -435,54 +442,47 @@ export async function consumeGoogleRedirectResult(): Promise<FirebaseUser | null
   return result.user;
 }
 
+export function getLastGoogleRedirectError(): unknown {
+  return lastRedirectError;
+}
+
+export async function waitForGoogleRedirectOrCurrentUser(): Promise<FirebaseUser | null> {
+  const redirected = await consumeGoogleRedirectResult();
+  if (redirected) return redirected;
+  await auth.authStateReady();
+  return auth.currentUser?.email ? auth.currentUser : null;
+}
+
 export type GoogleFirebaseLoginOutcome =
   | { status: 'signed-in'; user: FirebaseUser }
   | { status: 'redirecting' };
-
-async function tryGisFirebaseSignIn(): Promise<FirebaseUser> {
-  const gisResult = await requestTokenViaGis(GOOGLE_IDENTITY_AND_WORKSPACE_SCOPES);
-  const credential = GoogleAuthProvider.credential(null, gisResult.accessToken);
-  const result = await signInWithCredential(auth, credential);
-  cachedWorkspaceAccessToken = gisResult.accessToken;
-  cachedWorkspaceUserEmail = result.user.email ?? gisResult.email ?? null;
-  return result.user;
-}
 
 export async function signInWithGoogleFirebaseWithFallback(): Promise<GoogleFirebaseLoginOutcome> {
   isWorkspaceSigningIn = true;
   try {
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, firebaseGoogleProvider);
       cacheGoogleCredentialTokens(result);
       return { status: 'signed-in', user: result.user };
     } catch (firebaseErr) {
+      if (isUnauthorizedDomainError(firebaseErr)) {
+        throw new Error('auth/unauthorized-domain');
+      }
       if (!shouldFallbackFromPopupError(firebaseErr)) {
         throw firebaseErr;
       }
 
-      // 1. Try Google Identity Services token -> Firebase credential (works on authorized origins without authDomain popup)
-      try {
-        const user = await tryGisFirebaseSignIn();
-        return { status: 'signed-in', user };
-      } catch (gisErr) {
-        const gisMsg = gisErr instanceof Error ? gisErr.message : String(gisErr ?? '');
-        if (gisMsg.toLowerCase().includes('popup_closed') || gisMsg.toLowerCase().includes('access_denied')) {
-          throw new Error('auth/popup-closed-by-user');
-        }
-      }
-
-      // 2. Top-level mobile/desktop browser or PWA: fall back to popup-free full-page redirect
-      const inIframe = isEmbeddedIframe();
-      const isNative = isCapacitorNativeApp();
-      if (!inIframe && !isNative) {
-        await signInWithRedirect(auth, googleProvider);
-        return { status: 'redirecting' };
-      }
-
-      if (isNative) {
+      if (isCapacitorNativeApp()) {
         throw new Error('auth/apk-webview-google-blocked');
       }
-      throw new Error('auth/iframe-google-blocked');
+      if (isEmbeddedIframe()) {
+        throw new Error('auth/iframe-google-blocked');
+      }
+
+      // Top-level mobile/desktop browser or PWA: use popup-free Firebase redirect
+      // (avoids GIS oAuthClientId Error 400: origin_mismatch on shared/preview URLs).
+      await signInWithRedirect(auth, firebaseGoogleProvider);
+      return { status: 'redirecting' };
     }
   } finally {
     isWorkspaceSigningIn = false;
@@ -497,41 +497,72 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseUser> {
   throw new Error('Mengalihkan ke halaman masuk Google...');
 }
 
-export async function signInWithGoogleWorkspace(): Promise<{
-  email: string | null;
-  accessToken: string;
-  authVia: 'firebase' | 'gis';
-}> {
+export type GoogleWorkspaceSignInOutcome =
+  | {
+      status: 'signed-in';
+      email: string | null;
+      accessToken: string;
+      authVia: 'firebase' | 'gis';
+    }
+  | { status: 'redirecting' };
+
+export async function signInWithGoogleWorkspaceWithFallback(): Promise<GoogleWorkspaceSignInOutcome> {
   isWorkspaceSigningIn = true;
   try {
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, workspaceGoogleProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (!credential?.accessToken) {
         throw new Error('Token akses Google Sheets & Drive tidak diterima. Silakan coba login ulang.');
       }
       cachedWorkspaceAccessToken = credential.accessToken;
       cachedWorkspaceUserEmail = result.user.email ?? null;
-      return { email: result.user.email ?? null, accessToken: credential.accessToken, authVia: 'firebase' };
+      return {
+        status: 'signed-in',
+        email: result.user.email ?? null,
+        accessToken: credential.accessToken,
+        authVia: 'firebase',
+      };
     } catch (firebaseErr) {
-      const msg = firebaseErr instanceof Error ? firebaseErr.message : String(firebaseErr ?? '');
-      const shouldTryGisFallback =
-        isUnauthorizedDomainError(firebaseErr) ||
-        msg.includes('operation-not-supported-in-this-environment') ||
-        msg.includes('popup-blocked');
-
-      if (!shouldTryGisFallback) {
+      if (isUnauthorizedDomainError(firebaseErr)) {
         throw firebaseErr;
       }
+      if (!shouldFallbackFromPopupError(firebaseErr)) {
+        throw firebaseErr;
+      }
+      if (isCapacitorNativeApp()) {
+        throw new Error('auth/apk-webview-google-blocked');
+      }
+      if (isEmbeddedIframe()) {
+        // Inside iframe, redirect is blocked by X-Frame-Options; try GIS only as last resort
+        const gisResult = await requestTokenViaGis();
+        cachedWorkspaceAccessToken = gisResult.accessToken;
+        cachedWorkspaceUserEmail = gisResult.email;
+        return { status: 'signed-in', ...gisResult, authVia: 'gis' };
+      }
 
-      const gisResult = await requestTokenViaGis();
-      cachedWorkspaceAccessToken = gisResult.accessToken;
-      cachedWorkspaceUserEmail = gisResult.email;
-      return { ...gisResult, authVia: 'gis' };
+      await signInWithRedirect(auth, workspaceGoogleProvider);
+      return { status: 'redirecting' };
     }
   } finally {
     isWorkspaceSigningIn = false;
   }
+}
+
+export async function signInWithGoogleWorkspace(): Promise<{
+  email: string | null;
+  accessToken: string;
+  authVia: 'firebase' | 'gis';
+}> {
+  const outcome = await signInWithGoogleWorkspaceWithFallback();
+  if (outcome.status === 'signed-in') {
+    return {
+      email: outcome.email,
+      accessToken: outcome.accessToken,
+      authVia: outcome.authVia,
+    };
+  }
+  throw new Error('Mengalihkan ke halaman izin Google Drive & Sheets...');
 }
 
 export function getWorkspaceAccessToken(): string | null {
