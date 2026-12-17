@@ -4,6 +4,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
+  Cloud,
   Code2,
   Copy,
   Database,
@@ -19,6 +20,7 @@ import {
   Smartphone,
   Unlink,
 } from 'lucide-react';
+import type { CloudSyncStatus } from '../hooks/useAppDatabase';
 import type { AppDatabase, MasterSheetBinding, UserAccount } from '../types';
 import {
   clearWorkspaceAccessToken,
@@ -55,6 +57,10 @@ interface MasterDataViewProps {
   db: AppDatabase;
   currentUser: UserAccount;
   isOnline: boolean;
+  isFirebaseConnected?: boolean;
+  firebaseUserEmail?: string | null;
+  cloudSyncStatus?: CloudSyncStatus;
+  onConnectGoogleSync?: () => void;
   onRestoreJson: (jsonText: string) => boolean;
   onSyncLogged?: (action: string) => void;
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
@@ -112,6 +118,10 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   db,
   currentUser,
   isOnline,
+  isFirebaseConnected = false,
+  firebaseUserEmail = null,
+  cloudSyncStatus = 'idle',
+  onConnectGoogleSync,
   onRestoreJson,
   onSyncLogged,
   notify,
@@ -446,6 +456,54 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Real-Time Cloud Auto-Sync Banner (Windows/Laptop <-> HP) */}
+      <section className="glossy-v4-panel rounded-2xl p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4 border border-emerald-500/25">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center shrink-0">
+            <Cloud className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                Auto-Sync Cloud Real-Time (Laptop / Windows ↔ HP)
+              </h2>
+              <span
+                className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold ${
+                  isFirebaseConnected
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {!isOnline
+                  ? 'Mode Offline'
+                  : cloudSyncStatus === 'syncing'
+                  ? 'Menyimpan Perubahan...'
+                  : isFirebaseConnected
+                  ? 'Otomatis Aktif'
+                  : 'Belum Terhubung Google'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isFirebaseConnected
+                ? `Terhubung sebagai ${firebaseUserEmail ?? 'Akun Google'}. Setiap perubahan data di Laptop otomatis tersimpan ke cloud dan langsung muncul di HP tanpa perlu tarik data manual dari Google Sheets.`
+                : 'Klik hubungkan akun Google agar perubahan data di Windows/Laptop langsung otomatis tersimpan dan tampil real-time di HP dengan akun sekolah yang sama.'}
+            </p>
+          </div>
+        </div>
+
+        {onConnectGoogleSync && !isFirebaseConnected && (
+          <button
+            type="button"
+            onClick={onConnectGoogleSync}
+            disabled={!isOnline}
+            className="btn-theme-primary px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 cursor-pointer"
+          >
+            <Cloud className="w-4 h-4" />
+            <span>Aktifkan Auto-Sync Google</span>
+          </button>
+        )}
+      </section>
 
       {errorMsg && (
         <div
@@ -893,17 +951,17 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       {/* Panduan Sinkron HP & Laptop */}
       <section className="glossy-v4-panel rounded-2xl p-6 space-y-2">
         <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-          Cara Kerja Sinkronisasi Satu Master Data (HP &amp; Laptop)
+          Cara Kerja Auto-Sync Laptop / Windows &amp; HP
         </h2>
         <ol className="list-decimal list-inside text-xs text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
           <li>
-            Hubungkan <strong>Laptop</strong> dan <strong>HP</strong> ke file <strong>{MASTER_SPREADSHEET_NAME}</strong> yang sama (via <strong>Login Google OAuth</strong> atau dengan menempelkan <strong>URL Web App Bridge Apps Script</strong> yang sama).
+            <strong>Auto-Sync Real-Time (Utama):</strong> Masuk dengan Google pada Laptop/Windows dan HP. Setiap perubahan siswa, kelas, absensi, nilai, atau perangkat ajar otomatis disimpan dan langsung muncul di HP tanpa tombol ambil manual.
           </li>
           <li>
-            Dari perangkat yang memiliki data terbaru, klik <strong>Kirim Data ke Master Sheets</strong> untuk memperbarui seluruh {ALL_MASTER_TAB_NAMES.length} tab di Google Spreadsheet.
+            <strong>Auto-Sync Google Sheets (Cadangan):</strong> Jika menautkan <strong>{MASTER_SPREADSHEET_NAME}</strong> via Google OAuth atau URL <strong>Bridge Apps Script</strong> yang sama di Laptop &amp; HP, sistem otomatis mengirim dan menarik perubahan di latar belakang setiap beberapa detik.
           </li>
           <li>
-            Pada perangkat lainnya (HP/Laptop), klik <strong>Ambil Data dari Master Sheets</strong> agar siswa, kelas, guru, mapel, absensi, nilai, dan perangkat ajar langsung seragam.
+            Gunakan tombol <strong>Kirim Data</strong> atau <strong>Ambil Data</strong> kapan saja hanya jika ingin memaksa penyegaran atau ekspor ulang seluruh {ALL_MASTER_TAB_NAMES.length} tab spreadsheet.
           </li>
         </ol>
       </section>

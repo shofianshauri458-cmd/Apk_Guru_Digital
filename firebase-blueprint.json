@@ -2,7 +2,7 @@
   "entities": {
     "School": {
       "title": "School",
-      "description": "School identity, leadership, academic term, and dynamic grading formula configuration.",
+      "description": "School identity, leadership, academic term, dynamic grading formula, subjects, and sync revision.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -19,11 +19,22 @@
         "postalCode": { "type": "string", "maxLength": 16 },
         "email": { "type": "string", "maxLength": 120 },
         "phone": { "type": "string", "maxLength": 32 },
-        "website": { "type": "string", "maxLength": 160 },
+        "website": { "type": "string", "maxLength": 200 },
         "principalName": { "type": "string", "maxLength": 120 },
         "principalNip": { "type": "string", "maxLength": 40 },
         "activeYear": { "type": "string", "maxLength": 20 },
         "activeSemester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "logoUrl": { "type": "string", "maxLength": 150000 },
+        "invitationCode": { "type": "string", "maxLength": 40 },
+        "gradingFormula": { "type": "object" },
+        "subjects": { "type": "array" },
+        "attendanceLateNoteRequired": { "type": "boolean" },
+        "reportFooterCity": { "type": "string", "maxLength": 100 },
+        "reportSignature": { "type": "object" },
+        "version": { "type": "number" },
+        "syncRevision": { "type": "number" },
+        "lastSyncDeviceId": { "type": "string", "maxLength": 128 },
+        "lastSyncDeviceLabel": { "type": "string", "maxLength": 64 },
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -31,10 +42,11 @@
     },
     "UserAccount": {
       "title": "UserAccount",
-      "description": "User account profile and role permissions for Admin and Guru.",
+      "description": "Firebase Auth UID-mapped user profile and role permissions for Admin and Guru.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fullName": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "maxLength": 120 },
         "nip": { "type": "string", "maxLength": 40 },
@@ -46,6 +58,28 @@
       },
       "required": ["uid", "fullName", "email", "role", "status", "schoolId", "updatedAt"]
     },
+    "SchoolUserAccount": {
+      "title": "SchoolUserAccount",
+      "description": "School-managed user directory (without password hashes) synchronized across Admin devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 120 },
+        "nip": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "username": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["admin", "guru"] },
+        "status": { "type": "string", "enum": ["active", "pending", "inactive"] },
+        "teacherId": { "type": "string", "maxLength": 64 },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "ownerId", "fullName", "email", "role", "status", "updatedAt"]
+    },
     "Teacher": {
       "title": "Teacher",
       "description": "Senior high school teacher record.",
@@ -54,12 +88,22 @@
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "fullName": { "type": "string", "maxLength": 120 },
         "nip": { "type": "string", "maxLength": 40 },
         "nuptk": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "birthPlace": { "type": "string", "maxLength": 100 },
+        "birthDate": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "enum": ["L", "P"] },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 120 },
+        "lastEducation": { "type": "string", "maxLength": 100 },
+        "employmentStatus": { "type": "string", "enum": ["PNS", "PPPK", "GTY", "Honorer"] },
         "subject": { "type": "string", "maxLength": 100 },
         "position": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 80 },
         "isActive": { "type": "boolean" },
+        "version": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "schoolId", "ownerId", "fullName", "subject", "isActive", "updatedAt"]
@@ -78,9 +122,73 @@
         "academicYear": { "type": "string", "maxLength": 20 },
         "capacity": { "type": "number" },
         "homeroomTeacherId": { "type": "string", "maxLength": 64 },
+        "version": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "schoolId", "ownerId", "gradeLevel", "name", "academicYear", "capacity", "updatedAt"]
+    },
+    "WaliKelasAssignment": {
+      "title": "WaliKelasAssignment",
+      "description": "Homeroom teacher assignment history and active assignment per class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "isActive": { "type": "boolean" },
+        "assignedAt": { "type": "string", "maxLength": 40 },
+        "endedAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "ownerId", "classId", "teacherId", "academicYear", "semester", "isActive", "assignedAt", "updatedAt"]
+    },
+    "ExtracurricularAssignment": {
+      "title": "ExtracurricularAssignment",
+      "description": "Extracurricular coach assignment per period.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "extracurricular": { "type": "string", "maxLength": 80 },
+        "teacherId": { "type": "string", "maxLength": 64 },
+        "coachName": { "type": "string", "maxLength": 120 },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "scheduleNote": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "assignedAt": { "type": "string", "maxLength": 40 },
+        "endedAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "ownerId", "extracurricular", "teacherId", "academicYear", "semester", "isActive", "assignedAt", "updatedAt"]
+    },
+    "ExtracurricularGradeRecord": {
+      "title": "ExtracurricularGradeRecord",
+      "description": "Student extracurricular assessment score, predicate, and description.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 180 },
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "extracurricular": { "type": "string", "maxLength": 80 },
+        "coachName": { "type": "string", "maxLength": 120 },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "score": { "type": "number" },
+        "predicate": { "type": "string", "enum": ["Sangat Baik", "Baik", "Cukup", "Kurang"] },
+        "description": { "type": "string", "maxLength": 500 },
+        "recordedBy": { "type": "string", "maxLength": 120 },
+        "version": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "ownerId", "studentId", "classId", "extracurricular", "academicYear", "semester", "predicate", "description", "recordedBy", "updatedAt"]
     },
     "Student": {
       "title": "Student",
@@ -94,8 +202,16 @@
         "nisn": { "type": "string", "maxLength": 32 },
         "fullName": { "type": "string", "maxLength": 120 },
         "gender": { "type": "string", "enum": ["L", "P"] },
+        "birthPlace": { "type": "string", "maxLength": 100 },
+        "birthDate": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 300 },
+        "parentName": { "type": "string", "maxLength": 120 },
+        "parentPhone": { "type": "string", "maxLength": 32 },
+        "parentEmail": { "type": "string", "maxLength": 120 },
         "classId": { "type": "string", "maxLength": 64 },
+        "entryYear": { "type": "string", "maxLength": 16 },
         "status": { "type": "string", "enum": ["Aktif", "Pindah", "Lulus", "Nonaktif"] },
+        "version": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "schoolId", "ownerId", "fullName", "gender", "status", "updatedAt"]
@@ -105,7 +221,7 @@
       "description": "Daily student attendance record keyed by studentId and date.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 120 },
         "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "studentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -113,6 +229,10 @@
         "date": { "type": "string", "maxLength": 16 },
         "status": { "type": "string", "enum": ["H", "S", "I", "A", "T"] },
         "note": { "type": "string", "maxLength": 240 },
+        "recordedBy": { "type": "string", "maxLength": 120 },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "version": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "schoolId", "ownerId", "studentId", "classId", "date", "status", "updatedAt"]
@@ -122,15 +242,25 @@
       "description": "Student subject assessment scores (NH1-NH4, PTS, PAS) and computed final score.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 180 },
         "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "studentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "classId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "subject": { "type": "string", "maxLength": 100 },
+        "teacherId": { "type": "string", "maxLength": 64 },
         "academicYear": { "type": "string", "maxLength": 20 },
         "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "nh1": { "type": "number" },
+        "nh2": { "type": "number" },
+        "nh3": { "type": "number" },
+        "nh4": { "type": "number" },
+        "pts": { "type": "number" },
+        "pas": { "type": "number" },
         "finalScore": { "type": "number" },
+        "predicate": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "passed": { "type": "boolean" },
+        "version": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "schoolId", "ownerId", "studentId", "classId", "subject", "academicYear", "semester", "finalScore", "updatedAt"]
@@ -148,7 +278,13 @@
         "subject": { "type": "string", "maxLength": 100 },
         "academicYear": { "type": "string", "maxLength": 20 },
         "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
-        "fileType": { "type": "string", "maxLength": 20 },
+        "teacherId": { "type": "string", "maxLength": 64 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileType": { "type": "string", "enum": ["DOCX", "PDF", "XLSX", "TXT"] },
+        "fileSizeKb": { "type": "number" },
+        "contentText": { "type": "string", "maxLength": 25000 },
+        "version": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "schoolId", "ownerId", "title", "category", "subject", "academicYear", "semester", "updatedAt"]
@@ -172,11 +308,15 @@
   "firestore": {
     "/schools/{schoolId}": {
       "schema": { "$ref": "#/entities/School" },
-      "description": "School identity and global academic configuration"
+      "description": "School identity, grading formula, subjects, signature config, and sync revision"
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "User accounts and role permissions (private PII isolated to owner or admin)"
+      "description": "Firebase Auth UID-mapped accounts (private PII isolated to owner or admin)"
+    },
+    "/schoolUsers/{accountId}": {
+      "schema": { "$ref": "#/entities/SchoolUserAccount" },
+      "description": "Admin-managed school user accounts directory without password hashes"
     },
     "/teachers/{teacherId}": {
       "schema": { "$ref": "#/entities/Teacher" },
@@ -186,15 +326,27 @@
       "schema": { "$ref": "#/entities/SchoolClass" },
       "description": "School class and homeroom teacher assignments"
     },
+    "/waliKelasHistory/{assignmentId}": {
+      "schema": { "$ref": "#/entities/WaliKelasAssignment" },
+      "description": "Homeroom teacher history and active assignments"
+    },
+    "/extracurricularAssignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/ExtracurricularAssignment" },
+      "description": "Extracurricular coach assignments"
+    },
+    "/extracurricularGrades/{gradeDocId}": {
+      "schema": { "$ref": "#/entities/ExtracurricularGradeRecord" },
+      "description": "Extracurricular participant grades and descriptions"
+    },
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/Student" },
       "description": "Student records with optional NIS/NISN"
     },
-    "/attendance/{attendanceId}": {
+    "/attendance/{attendanceDocId}": {
       "schema": { "$ref": "#/entities/AttendanceRecord" },
       "description": "One-click daily attendance records"
     },
-    "/grades/{gradeId}": {
+    "/grades/{gradeDocId}": {
       "schema": { "$ref": "#/entities/GradeRecord" },
       "description": "Academic grade records"
     },

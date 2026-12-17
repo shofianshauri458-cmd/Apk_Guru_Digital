@@ -132,6 +132,9 @@ function GuruAdminProApp() {
     db,
     updateDb,
     currentUser,
+    firebaseUserEmail,
+    isFirebaseConnected,
+    cloudSyncStatus,
     loginUser,
     logoutUser,
     isDark,
@@ -143,6 +146,8 @@ function GuruAdminProApp() {
     simulateConflict,
     resolveConflict,
     runSyncNow,
+    connectGoogleRealtimeSync,
+    applySyncedDatabase,
     restoreDatabase,
     resetToSeed,
     toast,
@@ -272,6 +277,7 @@ function GuruAdminProApp() {
             { module: 'Autentikasi', action: 'Reset kata sandi akun pengguna', type: 'auth' }
           );
         }}
+        onApplySyncedDb={applySyncedDatabase}
       />
     );
   }
@@ -456,10 +462,33 @@ function GuruAdminProApp() {
               type="button"
               onClick={runSyncNow}
               aria-label="Sinkronkan data sekarang"
+              title={
+                !isOnline
+                  ? 'Perangkat sedang offline — perubahan tersimpan lokal'
+                  : isFirebaseConnected
+                  ? `Auto-Sync Real-Time aktif (${firebaseUserEmail ?? 'Google'}). Klik untuk sinkron manual.`
+                  : 'Klik untuk sinkronkan atau hubungkan Auto-Sync Google'
+              }
               className="px-2.5 sm:px-3 py-2 rounded-xl bg-white/70 dark:bg-slate-900/70 border border-slate-300/60 dark:border-slate-700/70 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer min-h-[40px]"
             >
-              <RefreshCw className="w-3.5 h-3.5 theme-accent-text" />
-              <span className="hidden sm:inline">{isOnline ? 'Sinkron' : 'Offline'}</span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  cloudSyncStatus === 'syncing'
+                    ? 'animate-spin theme-accent-text'
+                    : isFirebaseConnected && isOnline
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'theme-accent-text'
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {!isOnline
+                  ? 'Offline'
+                  : cloudSyncStatus === 'syncing'
+                  ? 'Menyimpan...'
+                  : isFirebaseConnected
+                  ? 'Auto-Sync'
+                  : 'Sinkron'}
+              </span>
             </button>
 
             <div className="relative" ref={themePopoverRef}>
@@ -1135,6 +1164,10 @@ function GuruAdminProApp() {
               db={db}
               currentUser={currentUser}
               isOnline={isOnline}
+              isFirebaseConnected={isFirebaseConnected}
+              firebaseUserEmail={firebaseUserEmail}
+              cloudSyncStatus={cloudSyncStatus}
+              onConnectGoogleSync={connectGoogleRealtimeSync}
               onRestoreJson={restoreDatabase}
               onSyncLogged={(action) => {
                 updateDb(
@@ -1232,10 +1265,14 @@ function GuruAdminProApp() {
               isDark={isDark}
               appTheme={appTheme}
               isOnline={isOnline}
+              isFirebaseConnected={isFirebaseConnected}
+              firebaseUserEmail={firebaseUserEmail}
+              cloudSyncStatus={cloudSyncStatus}
               syncConflicts={syncConflicts}
               onToggleTheme={() => setIsDark((p) => !p)}
               onChangeAppTheme={setAppTheme}
               onSyncNow={runSyncNow}
+              onConnectGoogleSync={connectGoogleRealtimeSync}
               onOpenMasterData={() => navigateTo('master-data')}
               onSimulateConflict={simulateConflict}
               onResolveConflict={resolveConflict}

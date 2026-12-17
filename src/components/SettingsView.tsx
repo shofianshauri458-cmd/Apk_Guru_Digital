@@ -21,6 +21,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { AppDatabase, AppThemeId, SyncConflict, UserAccount } from '../types';
+import type { CloudSyncStatus } from '../hooks/useAppDatabase';
 import { generateSalt, hashPassword, verifyUserPassword } from '../utils/auth';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { NATIVE_BUILD_TARGETS } from '../utils/platform';
@@ -36,10 +37,14 @@ interface SettingsViewProps {
   isDark: boolean;
   appTheme: AppThemeId;
   isOnline: boolean;
+  isFirebaseConnected?: boolean;
+  firebaseUserEmail?: string | null;
+  cloudSyncStatus?: CloudSyncStatus;
   syncConflicts: SyncConflict[];
   onToggleTheme: () => void;
   onChangeAppTheme: (theme: AppThemeId) => void;
   onSyncNow: () => void;
+  onConnectGoogleSync?: () => void;
   onOpenMasterData?: () => void;
   onSimulateConflict: () => void;
   onResolveConflict: (id: string, choice: 'local' | 'remote') => void;
@@ -59,10 +64,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isDark,
   appTheme,
   isOnline,
+  isFirebaseConnected = false,
+  firebaseUserEmail = null,
+  cloudSyncStatus = 'idle',
   syncConflicts,
   onToggleTheme,
   onChangeAppTheme,
   onSyncNow,
+  onConnectGoogleSync,
   onOpenMasterData,
   onSimulateConflict,
   onResolveConflict,
@@ -339,20 +348,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </h2>
 
           <div className="p-4 rounded-xl bg-white/60 dark:bg-slate-900/50 space-y-3">
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold flex items-center gap-1.5">
                 <Cloud className="w-4 h-4 theme-accent-text" />
-                <span>Sinkronisasi Offline & Cloud Firebase</span>
+                <span>Auto-Sync Cloud Real-Time (Laptop ↔ HP)</span>
               </span>
-              <span className="font-mono text-slate-500">
-                {isOnline ? 'Online' : 'Offline'} · Antrean: {db.pendingSyncCount}
+              <span className="font-mono text-slate-600 dark:text-slate-300">
+                {!isOnline
+                  ? 'Offline'
+                  : cloudSyncStatus === 'syncing'
+                  ? 'Menyimpan...'
+                  : isFirebaseConnected
+                  ? `Aktif (${firebaseUserEmail ?? 'Google'})`
+                  : 'Belum Terhubung Google'}{' '}
+                · Antrean: {db.pendingSyncCount}
               </span>
             </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isFirebaseConnected
+                ? 'Setiap perubahan di Windows/Laptop otomatis tersimpan ke Firebase Cloud dan langsung diperbarui ke HP secara real-time tanpa perlu menarik data dari Google Sheets.'
+                : 'Hubungkan akun Google Anda sekali agar setiap perubahan tersimpan otomatis dan langsung tersinkron antara Laptop dan HP.'}
+            </p>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={onSyncNow} className="btn-theme-primary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncStatus === 'syncing' ? 'animate-spin' : ''}`} />
                 <span>Sinkronkan Sekarang</span>
               </button>
+              {onConnectGoogleSync && !isFirebaseConnected && (
+                <button
+                  type="button"
+                  onClick={onConnectGoogleSync}
+                  disabled={!isOnline}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>Aktifkan Auto-Sync Google</span>
+                </button>
+              )}
               {onOpenMasterData && (
                 <button
                   type="button"

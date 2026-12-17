@@ -8,6 +8,7 @@ import { tryParseJsonResponse } from '../utils/http';
 import { APP_THEMES } from '../utils/themes';
 import { APP_VARIANT } from '../config/appVariant';
 import { signInWithGoogleFirebase } from '../lib/firebase';
+import { ensureFirebaseUserMembership, fetchFullSchoolFromFirestore } from '../lib/firebaseSync';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
@@ -19,6 +20,7 @@ interface AuthScreenProps {
   onLoginSuccess: (user: UserAccount, remember: boolean) => void;
   onRegisterUser: (user: UserAccount) => void;
   onResetPasswordRequest: (userId: string, newHash: string, newSalt: string) => void;
+  onApplySyncedDb?: (nextDb: AppDatabase, source: 'firebase' | 'sheets' | 'restore') => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
@@ -30,6 +32,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onLoginSuccess,
   onRegisterUser,
   onResetPasswordRequest,
+  onApplySyncedDb,
 }) => {
   const [portalRole, setPortalRole] = useState<UserRole>('guru');
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
@@ -244,11 +247,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     try {
       const fbUser = await signInWithGoogleFirebase();
       const emailNorm = (fbUser.email ?? '').trim().toLowerCase();
+
+      let activeUsers = db.users;
+      try {
+        const membership = await ensureFirebaseUserMembership(fbUser, db.school.id, db.users);
+        if (membership.isAdmin || membership.isActiveMember) {
+          const remote = await fetchFullSchoolFromFirestore(
+            db.school.id,
+            db,
+            fbUser,
+            membership.isAdmin,
+          );
+          if (remote.exists) {
+            activeUsers = remote.database.users;
+            onApplySyncedDb?.(remote.database, 'firebase');
+          }
+        }
+      } catch {
+        // Fallback to local users if offline or cloud not initialized yet
+      }
+
       const existing =
-        db.users.find(
+        activeUsers.find(
           (u) => u.email.trim().toLowerCase() === emailNorm && u.role === portalRole
         ) ??
-        db.users.find((u) => u.email.trim().toLowerCase() === emailNorm);
+        activeUsers.find((u) => u.email.trim().toLowerCase() === emailNorm);
 
       const portalCheck = validatePortalUser(existing, portalRole);
       if (!portalCheck.ok) {
